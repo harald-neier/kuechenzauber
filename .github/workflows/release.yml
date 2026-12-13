@@ -56,6 +56,7 @@ jobs:
           fi
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
+
       - name: Restore Android signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -65,15 +66,48 @@ jobs:
             echo "Android signing key is missing"
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
+
+          KEYSTORE_PATH="$RUNNER_TEMP/kuechenzauber.keystore"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+          keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -alias androiddebugkey \
+            -storepass android
+
 
       - name: Get dependencies
         run: flutter pub get
 
       - name: Build Android APK
         run: flutter build apk --release
+
+      - name: Verify APK signing certificate
+        shell: bash
+        run: |
+          EXPECTED="3e4aa9ba768b9e9a26d6ef7c277b9d6ab2c317e66da8ae7fad7470cea6618383"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+
+          CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERT_INFO"
+
+          ACTUAL=$(echo "$CERT_INFO" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+
+          if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+            echo "ERROR: APK signing certificate mismatch!"
+            echo "Expected: $EXPECTED"
+            echo "Actual:   $ACTUAL"
+            exit 1
+          fi
+
+          echo "APK signing certificate verified successfully."
 
       - name: Prepare release artifact
         run: |
@@ -95,4 +129,4 @@ jobs:
 
       - name: Remove signing key
         if: always()
-        run: rm -f "$HOME/.android/debug.keystore"
+        run: rm -f "$RUNNER_TEMP/kuechenzauber.keystore"
