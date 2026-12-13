@@ -1,3 +1,4 @@
+import 'recipe_graph.dart';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
@@ -15,6 +16,18 @@ Map<String,Recipe> decodeRecipes(String text) {
   final id=entry['id'] as String;
   final r=Map<String,dynamic>.from(entry['recipe'] as Map);
   if(result.containsKey(id) || r['name'] is! String || (r['name'] as String).trim().isEmpty || r['portions'] is! int || r['portions']<1 || r['durationMinutes'] is! int || r['durationMinutes']<0 || r['hashtags'] is! List || !(r['hashtags'] as List).every((v)=>v is String) || r['ingredients'] is! List || !(r['ingredients'] as List).every((v)=>v is Map && v['amount'] is String && v['unit'] is String && v['name'] is String) || r['steps'] is! List || !(r['steps'] as List).every((v)=>v is Map && v['text'] is String && (v['track']==null || v['track'] is String) && (v['timerSeconds']==null || (v['timerSeconds'] is int && v['timerSeconds']>=0)))) {throw const FormatException('Ungültige Rezeptdaten.');}
+  final steps=(r['steps'] as List).map((s)=>Map<String,dynamic>.from(s as Map)).toList();
+  if(steps.any((s)=>s.containsKey('id')||s.containsKey('dependsOn'))){
+    final issue=graphError(steps);
+    if(issue!=null)throw FormatException(issue);
+  }
+  if(steps.any((s)=>(s['estimatedMinutes']!=null&&(s['estimatedMinutes'] is! int||s['estimatedMinutes']<0))||(s['passive']!=null&&s['passive'] is! bool)))throw const FormatException('Ungültige Zeitplanung.');
+  final deps=r['trackDependencies'];
+  if(deps!=null){
+    final names=r['trackNames'];
+    if(names is! List || names.any((n)=>n is! String || n.trim().isEmpty) || names.toSet().length!=names.length || deps is! Map || deps.keys.toSet().length!=names.length || !names.every((n)=>deps[n] is List && (deps[n] as List).every((v)=>v is String)) || steps.any((s)=>!names.contains(s['track'])))throw const FormatException('Ungültige Strangdaten.');
+    final issue=trackGraphError({for(final n in names.cast<String>())n:(deps[n] as List).cast<String>().toSet()});if(issue!=null)throw FormatException(issue);
+  }
   result[id]=r;
  }
  return result;
