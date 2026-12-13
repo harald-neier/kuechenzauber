@@ -36,8 +36,11 @@ jobs:
           cache: true
 
       - name: Accept Android licenses
-        run: yes | flutter doctor --android-licenses
         shell: bash
+        run: |
+          set +o pipefail
+          yes | flutter doctor --android-licenses
+          set -o pipefail
 
       - name: Validate release version
         shell: bash
