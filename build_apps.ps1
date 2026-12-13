@@ -22,4 +22,4 @@ flutter analyze --no-fatal-infos lib
 if ($LASTEXITCODE -ne 0) { throw 'Analyze failed' }
 flutter build apk --debug --target-platform android-arm64
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-Copy-Item 'build/app/outputs/flutter-apk/app-debug.apk' 'kuechenzauber-0.4.1.apk' -Force
+Copy-Item 'build/app/outputs/flutter-apk/app-debug.apk' 'kuechenzauber-0.5.5.apk' -Force

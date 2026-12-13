@@ -14,7 +14,7 @@ Map<String,Recipe> decodeRecipes(String text) {
   if(entry is! Map || entry['id'] is! String || !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(entry['id'] as String) || entry['recipe'] is! Map) {throw const FormatException('Ungültiger Rezeptdatensatz.');}
   final id=entry['id'] as String;
   final r=Map<String,dynamic>.from(entry['recipe'] as Map);
-  if(result.containsKey(id) || r['name'] is! String || (r['name'] as String).trim().isEmpty || r['portions'] is! int || r['portions']<1 || r['durationMinutes'] is! int || r['durationMinutes']<0 || r['hashtags'] is! List || !(r['hashtags'] as List).every((v)=>v is String) || r['ingredients'] is! List || !(r['ingredients'] as List).every((v)=>v is Map && v['amount'] is String && v['unit'] is String && v['name'] is String) || r['steps'] is! List || !(r['steps'] as List).every((v)=>v is Map && v['text'] is String && (v['timerSeconds']==null || (v['timerSeconds'] is int && v['timerSeconds']>=0)))) {throw const FormatException('Ungültige Rezeptdaten.');}
+  if(result.containsKey(id) || r['name'] is! String || (r['name'] as String).trim().isEmpty || r['portions'] is! int || r['portions']<1 || r['durationMinutes'] is! int || r['durationMinutes']<0 || r['hashtags'] is! List || !(r['hashtags'] as List).every((v)=>v is String) || r['ingredients'] is! List || !(r['ingredients'] as List).every((v)=>v is Map && v['amount'] is String && v['unit'] is String && v['name'] is String) || r['steps'] is! List || !(r['steps'] as List).every((v)=>v is Map && v['text'] is String && (v['track']==null || v['track'] is String) && (v['timerSeconds']==null || (v['timerSeconds'] is int && v['timerSeconds']>=0)))) {throw const FormatException('Ungültige Rezeptdaten.');}
   result[id]=r;
  }
  return result;
