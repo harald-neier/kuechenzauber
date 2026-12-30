@@ -18,6 +18,11 @@ jobs:
   release:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
+      ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+      ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -46,39 +51,42 @@ jobs:
         shell: bash
         run: |
           VERSION=$(sed -n 's/^version: *//p' pubspec.yaml | cut -d+ -f1 | tr -d '\r')
+
           if [[ -z "$VERSION" ]]; then
             echo "Version not found"
             exit 1
           fi
+
           if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
             echo "Tag does not match pubspec version"
             exit 1
           fi
+
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
-
-      - name: Restore Android signing key
+      - name: Restore Android upload key
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
         shell: bash
         run: |
-          if [[ -z "$ANDROID_KEYSTORE_BASE64" ]]; then
-            echo "Android signing key is missing"
-            exit 1
-          fi
+          for VAR in ANDROID_UPLOAD_KEYSTORE_BASE64 ANDROID_UPLOAD_STORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD; do
+            if [[ -z "${!VAR}" ]]; then
+              echo "Missing signing secret: $VAR"
+              exit 1
+            fi
+          done
 
-          KEYSTORE_PATH="$RUNNER_TEMP/kuechenzauber.keystore"
+          KEYSTORE_PATH="$RUNNER_TEMP/kuechenzauber-upload.jks"
 
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          printf '%s' "$ANDROID_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
 
           echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
-          keytool -list -v \
+          keytool -list \
             -keystore "$KEYSTORE_PATH" \
-            -alias androiddebugkey \
-            -storepass android
-
+            -alias "$ANDROID_UPLOAD_KEY_ALIAS" \
+            -storepass:env ANDROID_UPLOAD_STORE_PASSWORD
 
       - name: Get dependencies
         run: flutter pub get
@@ -86,10 +94,19 @@ jobs:
       - name: Build Android APK
         run: flutter build apk --release
 
+      - name: Build Android App Bundle
+        run: flutter build appbundle --release
+
       - name: Verify APK signing certificate
         shell: bash
         run: |
-          EXPECTED="3e4aa9ba768b9e9a26d6ef7c277b9d6ab2c317e66da8ae7fad7470cea6618383"
+          keytool -exportcert \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -alias "$ANDROID_UPLOAD_KEY_ALIAS" \
+            -storepass:env ANDROID_UPLOAD_STORE_PASSWORD \
+            -file "$RUNNER_TEMP/upload-cert.der"
+
+          EXPECTED=$(sha256sum "$RUNNER_TEMP/upload-cert.der" | cut -d' ' -f1)
 
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
 
@@ -102,31 +119,36 @@ jobs:
 
           if [[ "$ACTUAL" != "$EXPECTED" ]]; then
             echo "ERROR: APK signing certificate mismatch!"
-            echo "Expected: $EXPECTED"
-            echo "Actual:   $ACTUAL"
             exit 1
           fi
 
           echo "APK signing certificate verified successfully."
 
-      - name: Prepare release artifact
+      - name: Verify App Bundle signature
+        run: |
+          jarsigner -verify build/app/outputs/bundle/release/app-release.aab
+
+      - name: Prepare release artifacts
         run: |
           mkdir -p release
           cp build/app/outputs/flutter-apk/app-release.apk "release/kuechenzauber-${APP_VERSION}.apk"
+          cp build/app/outputs/bundle/release/app-release.aab "release/kuechenzauber-${APP_VERSION}.aab"
 
-      - name: Upload APK
+      - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
           name: kuechenzauber-${{ env.APP_VERSION }}
-          path: release/*.apk
+          path: release/*
 
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          files: release/*.apk
+          files: release/*
           generate_release_notes: true
 
       - name: Remove signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/kuechenzauber.keystore"
+        run: |
+          rm -f "$RUNNER_TEMP/kuechenzauber-upload.jks"
+          rm -f "$RUNNER_TEMP/upload-cert.der"

@@ -25,12 +25,14 @@ android {
     signingConfigs {
         create("release") {
             val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-                ?: "${System.getProperty("user.home")}/.android/debug.keystore"
 
-            storeFile = file(keystorePath)
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            if (keystorePath != null) {
+                storeFile = file(keystorePath)
+            }
+
+            storePassword = System.getenv("ANDROID_UPLOAD_STORE_PASSWORD")
+            keyAlias = System.getenv("ANDROID_UPLOAD_KEY_ALIAS")
+            keyPassword = System.getenv("ANDROID_UPLOAD_KEY_PASSWORD")
         }
     }
 
