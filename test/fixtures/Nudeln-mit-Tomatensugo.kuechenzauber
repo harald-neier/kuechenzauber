@@ -1,0 +1,123 @@
+{
+  "format": "kuechenzauber-recipe",
+  "version": 1,
+  "id": "e7e6adeb357e4b7f972c77d1fb0c1a14",
+  "recipe": {
+    "name": "Nudeln mit Tomatensugo (Testrezept)",
+    "portions": 4,
+    "durationMinutes": 25,
+    "hashtags": [
+      "Pasta",
+      "Vegetarisch",
+      "Test"
+    ],
+    "ingredients": [
+      {
+        "amount": "400",
+        "unit": "g",
+        "name": "Nudeln"
+      },
+      {
+        "amount": "500",
+        "unit": "g",
+        "name": "passierte Tomaten"
+      },
+      {
+        "amount": "1",
+        "unit": "Stück",
+        "name": "Zwiebel"
+      },
+      {
+        "amount": "2",
+        "unit": "EL",
+        "name": "Olivenöl"
+      },
+      {
+        "amount": "1",
+        "unit": "Prise",
+        "name": "Salz"
+      },
+      {
+        "amount": "",
+        "unit": "",
+        "name": "Pfeffer"
+      },
+      {
+        "amount": "",
+        "unit": "",
+        "name": "Basilikum"
+      }
+    ],
+    "trackNames": [
+      "Nudeln",
+      "Sugo",
+      "Anrichten"
+    ],
+    "trackDependencies": {
+      "Nudeln": [],
+      "Sugo": [],
+      "Anrichten": [
+        "Nudeln",
+        "Sugo"
+      ]
+    },
+    "steps": [
+      {
+        "id": "step1",
+        "track": "Nudeln",
+        "text": "Salzwasser zum Kochen bringen.",
+        "timerSeconds": null,
+        "estimatedMinutes": 8,
+        "passive": false
+      },
+      {
+        "id": "step2",
+        "track": "Nudeln",
+        "text": "Nudeln nach Packungsangabe kochen. Der Timer ist ein Beispiel und kann je nach Sorte angepasst werden.",
+        "timerSeconds": 600,
+        "estimatedMinutes": 10,
+        "passive": true
+      },
+      {
+        "id": "step3",
+        "track": "Nudeln",
+        "text": "Nudeln abgießen.",
+        "timerSeconds": null,
+        "estimatedMinutes": 1,
+        "passive": false
+      },
+      {
+        "id": "step4",
+        "track": "Sugo",
+        "text": "Zwiebel fein würfeln und in Olivenöl glasig dünsten.",
+        "timerSeconds": null,
+        "estimatedMinutes": 5,
+        "passive": false
+      },
+      {
+        "id": "step5",
+        "track": "Sugo",
+        "text": "Passierte Tomaten hinzufügen und bei geringer Hitze köcheln lassen; gelegentlich umrühren.",
+        "timerSeconds": 900,
+        "estimatedMinutes": 15,
+        "passive": true
+      },
+      {
+        "id": "step6",
+        "track": "Sugo",
+        "text": "Mit Salz, Pfeffer und Basilikum abschmecken.",
+        "timerSeconds": null,
+        "estimatedMinutes": 2,
+        "passive": false
+      },
+      {
+        "id": "step7",
+        "track": "Anrichten",
+        "text": "Nudeln mit dem Sugo anrichten.",
+        "timerSeconds": null,
+        "estimatedMinutes": 3,
+        "passive": false
+      }
+    ]
+  }
+}

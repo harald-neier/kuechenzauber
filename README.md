@@ -10,3 +10,17 @@ Im Menü oben rechts Import oder Export wählen. Export über Android-Teilen (ei
 
 ### 0.6.0 – Editor-Vorschau
 Schritte erhalten beim Speichern stabile IDs, optionale Voraussetzungen, geschätzte Minuten und eine Kennzeichnung für passive Wartezeit. Der Editor prüft explizite und stranginterne Abhängigkeiten auf Zyklen. Bestehende Rezepte werden beim Bearbeiten und Speichern ergänzt. Der Kochmodus verwendet bis 0.6.1 weiterhin die bisherige Strangsteuerung; neue Voraussetzungen sind noch nicht wirksam. Nicht als produktives Release verwenden, bevor die Ablaufsteuerung getestet ist.
+
+## 0.9.1 – Einzelne Rezepte teilen
+
+- In der Rezeptansicht oder im Rezeptmenü „Rezept teilen“: eine
+  `.kuechenzauber`-Datei über das Android-Teilen-Menü versenden (z. B. WhatsApp).
+- Empfang per Öffnen/Teilen in Android oder über „Rezepte importieren“.
+  Beim Öffnen aus einer laufenden Bearbeitungs-/Kochansicht wird der Import
+  bis zur Rückkehr zur Sammlung zurückgestellt.
+- Einzelimport mit Vorschau und Bestätigung; Duplikate als Kopie übernehmen
+  oder vorhandenes, eindeutig identifiziertes Rezept ersetzen. Der Sammelimport
+  als JSON bleibt unverändert.
+- Optionale Quellen-URL im Editor, wird mit exportiert.
+- Dateiformat, Beispieldatei und Geräte-Testplan: [Dateiformat](docs/recipe-file-format.md).
+  Codec-Test: `dart run test/recipe_transfer_check.dart`.

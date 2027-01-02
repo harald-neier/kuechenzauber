@@ -2,26 +2,89 @@ import 'recipe_graph.dart';
 import 'recipe_transfer.dart';
 import 'cook.dart';
 import 'ingredient_parser.dart';
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform, kIsWeb;
+import 'package:flutter/services.dart';
 import 'dart:math';
 import 'voice.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:family_sync_client/family_sync_client.dart';
 
-void main() { WidgetsFlutterBinding.ensureInitialized(); runApp(MaterialApp(debugShowCheckedModeBanner:false,title:'Küchenzauber', theme:ThemeData(colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff597b60)), scaffoldBackgroundColor:const Color(0xfffffaf1), useMaterial3:true), home:const Home())); }
+final recipeRouteObserver = RouteObserver<ModalRoute<dynamic>>();
+
+void main() { WidgetsFlutterBinding.ensureInitialized(); runApp(MaterialApp(debugShowCheckedModeBanner:false,title:'Küchenzauber', theme:ThemeData(colorScheme:ColorScheme.fromSeed(seedColor:const Color(0xff597b60)), scaffoldBackgroundColor:const Color(0xfffffaf1), useMaterial3:true), navigatorObservers:[recipeRouteObserver],home:const Home())); }
 typedef Data = Map<String,dynamic>;
 Data map(dynamic v)=>Map<String,dynamic>.from(v as Map);
 String newId()=>List.generate(16, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2,'0')).join();
 class Home extends StatefulWidget { const Home({super.key}); @override State<Home> createState()=>_HomeState(); }
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with RouteAware {
  final client=FamilySyncClient(appId:'kuechenzauber');
  final storage=const FlutterSecureStorage();
  AutoSyncController? sync; OfflineScope? scope;
  Data local={}; Data records={}; List pending=[]; List conflicts=[];
  Set<String> favorites={}; bool onlyFavorites=false; String? tagFilter; bool busy=true; String search=''; String? error;
- @override void initState(){super.initState(); init();}
- Future<void> init() async {try {local=map(jsonDecode(await storage.read(key:'recipes.local')??'{}')); favorites=Set<String>.from(jsonDecode(await storage.read(key:'recipes.favorites')??'[]')); await client.initialize(); await connect();} catch(e){error='$e';} finally {if(mounted)setState(()=>busy=false);}}
+ static const recipeChannel=MethodChannel('at.kuechenzauber.kuechenzauber/recipe_files');
+ final received=Queue<RecipeImport>();
+ bool collecting=false, collectAgain=false, transferring=false;
+ ModalRoute<dynamic>? subscribedRoute;
+ bool get androidFiles=>!kIsWeb&&defaultTargetPlatform==TargetPlatform.android;
+
+ @override void initState(){
+  super.initState();
+  if(androidFiles){
+   recipeChannel.setMethodCallHandler((call) async {
+    if(call.method=='filesAvailable') await collectFiles();
+   });
+   unawaited(collectFiles());
+  }
+  init();
+ }
+ @override void didChangeDependencies(){
+  super.didChangeDependencies();
+  final route=ModalRoute.of(context);
+  if(route!=subscribedRoute){
+   recipeRouteObserver.unsubscribe(this);
+   subscribedRoute=route;
+   if(route!=null)recipeRouteObserver.subscribe(this,route);
+  }
+ }
+ @override void didPopNext()=>scheduleReceived();
+ void scheduleReceived(){
+  if(!mounted||received.isEmpty||busy||transferring)return;
+  WidgetsBinding.instance.addPostFrameCallback((_){
+   if(mounted&&!busy&&!transferring&&received.isNotEmpty&&ModalRoute.of(context)?.isCurrent==true){
+    unawaited(importTransfer(received.removeFirst()));
+   }
+  });
+  WidgetsBinding.instance.ensureVisualUpdate();
+ }
+ Future<void> collectFiles() async {
+  if(collecting){collectAgain=true;return;}
+  collecting=true;
+  try {
+   do {
+    collectAgain=false;
+    while(mounted&&received.length<8){
+     final file=await recipeChannel.invokeMapMethod<String,dynamic>('takeNext');
+     if(file==null||!mounted)break;
+     try {
+      if(file['error']!=null)throw FormatException(file['error'].toString());
+      final value=decodeRecipeFile(file['bytes'] as List<int>,singleOnly:true);
+      received.add(value);
+      if(ModalRoute.of(context)?.isCurrent==false){
+       notice('Rezeptdatei bereit. Kehre zur Sammlung zurück, um sie zu importieren.');
+      }
+      scheduleReceived();
+     }catch(e){notice('Rezeptdatei nicht importiert: $e');}
+    }
+   }while(collectAgain&&mounted&&received.length<8);
+  }catch(e){notice('Rezeptdatei konnte nicht geöffnet werden: $e');}
+  finally{collecting=false;}
+ }
+ Future<void> init() async {try {local=map(jsonDecode(await storage.read(key:'recipes.local')??'{}')); favorites=Set<String>.from(jsonDecode(await storage.read(key:'recipes.favorites')??'[]')); await client.initialize(); await connect();} catch(e){error='$e';} finally {if(mounted){setState(()=>busy=false);scheduleReceived();}}}
  Future<void> connect() async {if(!client.isPaired){scope=null;records={};pending=[];conflicts=[];return;} scope=OfflineScope(client,'shared'); sync=AutoSyncController(scope!); await refresh(); await migrateLocal(); sync!.addListener(changed); sync!.start();}
  Future<void> migrateLocal() async {
   final target=scope; if(target==null)return;
@@ -41,10 +104,10 @@ class _HomeState extends State<Home> {
  Future<void> toggleFavorite(String id) async {final next=Set<String>.of(favorites);if(!next.add(id))next.remove(id);await storage.write(key:'recipes.favorites',value:jsonEncode(next.toList()));if(mounted)setState(()=>favorites=next);}
  void changed(){if(mounted){setState((){}); if(sync?.syncing==false) refresh();}}
  Future<void> refresh() async {final s=scope; if(s==null)return; try {final snap=await s.snapshot(); if(!mounted||scope!=s)return; setState((){records=map(snap['records']);pending=List.from(snap['pending']);conflicts=List.from(snap['conflicts']);});}catch(e){if(mounted)setState(()=>error='$e');}}
- Future<void> settings() async {setState(()=>busy=true); final old=sync; old?.removeListener(changed); await old?.stop(); old?.dispose(); sync=null; if(!mounted)return; await Navigator.push(context,MaterialPageRoute(builder:(_)=>FamilySyncSettingsPage(client:client))); try{await connect();}catch(e){error='$e';} if(mounted)setState(()=>busy=false);}
+ Future<void> settings() async {setState(()=>busy=true); final old=sync; old?.removeListener(changed); await old?.stop(); old?.dispose(); sync=null; if(!mounted)return; await Navigator.push(context,MaterialPageRoute(builder:(_)=>FamilySyncSettingsPage(client:client))); try{await connect();}catch(e){error='$e';} if(mounted){setState(()=>busy=false);scheduleReceived();}}
  Data get visible {if(scope==null)return Map.of(local); final result=<String,dynamic>{...local}; for(final r in [...records.values,...pending,...conflicts]) {if(r['collection']!='recipes')continue; final id=r['recordId'] as String; if(r['deleted']==true){result.remove(id);}else{result[id]=r['payload'];}} return result;}
  bool locked(String id)=>[...pending,...conflicts].any((r)=>r['collection']=='recipes'&&r['recordId']==id);
- Future<void> save(String id,Data data,{bool deleted=false}) async {setState(()=>busy=true);try{if(sync!=null){await sync!.enqueue('recipes',id,data,deleted:deleted);await refresh();}else{final next=Map<String,dynamic>.of(local);if(deleted){next.remove(id);}else{next[id]=data;}await storage.write(key:'recipes.local',value:jsonEncode(next));local=next;}}catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));}finally{if(mounted)setState(()=>busy=false);}}
+ Future<void> save(String id,Data data,{bool deleted=false}) async {setState(()=>busy=true);try{if(sync!=null){await sync!.enqueue('recipes',id,data,deleted:deleted);await refresh();}else{final next=Map<String,dynamic>.of(local);if(deleted){next.remove(id);}else{next[id]=data;}await storage.write(key:'recipes.local',value:jsonEncode(next));local=next;}}catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));}finally{if(mounted){setState(()=>busy=false);scheduleReceived();}}}
  void notice(String message){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));}
  Future<void> exportRecipes() async {
   final snapshot=visible;
@@ -52,8 +115,32 @@ class _HomeState extends State<Home> {
   try{final ids=await Navigator.push<Set<String>>(context,MaterialPageRoute(builder:(_)=>RecipeSelection(recipes:snapshot)));if(ids==null||!mounted)return;await shareRecipes({for(final id in ids) id:snapshot[id]});}catch(e){notice('Export fehlgeschlagen: $e');}
  }
  Future<void> importRecipes() async {
+  if(transferring||busy)return;
+  transferring=true;
   try{
-   final incoming=await pickRecipes();if(incoming==null||!mounted)return;
+   final incoming=await pickRecipes();
+   if(incoming!=null&&mounted)await applyTransfer(incoming);
+  }catch(e){notice('Import fehlgeschlagen: $e');}
+  finally{transferring=false;scheduleReceived();}
+ }
+ Future<void> importTransfer(RecipeImport incoming) async {
+  transferring=true;
+  try{await applyTransfer(incoming);}
+  catch(e){notice('Import fehlgeschlagen: $e');}
+  finally{
+   transferring=false;
+   scheduleReceived();
+   if(androidFiles&&mounted)unawaited(collectFiles());
+  }
+ }
+ Future<void> applyTransfer(RecipeImport incoming) async {
+  if(incoming.single){
+   await importSingle(incoming.recipes.entries.single);
+  }else{
+   await importCollection(incoming.recipes);
+  }
+ }
+ Future<void> importCollection(Map<String,Recipe> incoming) async {
    final existing=visible;
    final knownNames=existing.values.map((r)=>('${r['name']}').trim().toLowerCase()).toSet();
    final accepted=<String,Data>{};int skipped=0;
@@ -62,22 +149,75 @@ class _HomeState extends State<Home> {
    if(yes!=true||!mounted)return;
    setState(()=>busy=true);int count=0;
    try{if(sync!=null){for(final e in accepted.entries){if(visible.containsKey(e.key)||locked(e.key))continue;await sync!.enqueue('recipes',e.key,e.value);count++;}await refresh();}else{final next=Map<String,dynamic>.of(local)..addAll(accepted);await storage.write(key:'recipes.local',value:jsonEncode(next));local=next;count=accepted.length;}notice('$count Rezepte importiert.');}catch(e){notice('$count Rezepte übernommen. Import unterbrochen: $e');}finally{if(mounted)setState(()=>busy=false);}
-  }catch(e){notice('Import fehlgeschlagen: $e');}
+ }
+ bool occupied(String id)=>visible.containsKey(id)||locked(id)||records.containsKey('recipes/$id');
+
+ Future<void> importSingle(MapEntry<String,Recipe> incoming) async {
+  final recipe=incoming.value;
+  final title=recipe['name'] as String;
+  final current=visible;
+  final sameName=current.entries.where((e)=>('${e.value['name']}').trim().toLowerCase()==title.trim().toLowerCase()).toList();
+  // Prefer identity; only replace a name match if it is unambiguous.
+  final target=current.containsKey(incoming.key)?incoming.key:sameName.length==1?sameName.single.key:null;
+  final duplicate=target!=null||sameName.isNotEmpty||occupied(incoming.key);
+  final canReplace=target!=null&&!locked(target);
+  final original=target==null?null:jsonEncode(current[target]);
+  final choice=await showDialog<String>(context:context,builder:(c)=>AlertDialog(
+   title:Text(duplicate?'Rezept bereits vorhanden':'Rezept importieren'),
+   content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Text(title,style:Theme.of(c).textTheme.titleLarge),
+    Text('${recipe['portions']} Portionen · ${recipe['durationMinutes']} Min.'),
+    Text('${(recipe['ingredients'] as List).length} Zutaten · ${(recipe['steps'] as List).length} Schritte'),
+    if(recipe['sourceUrl'] is String)Text('Quelle: ${recipe['sourceUrl']}'),
+    if(duplicate)...[
+     const SizedBox(height:12),
+     Text(canReplace?'Vorhandenes Rezept „${current[target]['name']}“ ersetzen oder als neue Kopie speichern?':'Das Rezept kann als neue Kopie gespeichert werden. Ersetzen ist wegen einer offenen Änderung oder eines nicht eindeutigen Treffers nicht möglich.'),
+    ],
+   ])),
+   actions:[
+    TextButton(onPressed:()=>Navigator.pop(c),child:const Text('Abbrechen')),
+    if(canReplace)TextButton(onPressed:()=>Navigator.pop(c,'replace'),child:const Text('Ersetzen')),
+    FilledButton(onPressed:()=>Navigator.pop(c,'new'),child:Text(duplicate?'Als Kopie importieren':'Importieren')),
+   ],
+  ));
+  if(choice==null||!mounted)return;
+  late String id;
+  if(choice=='replace'){
+   if(target==null||locked(target)||!visible.containsKey(target)||jsonEncode(visible[target])!=original){
+    throw const FormatException('Das vorhandene Rezept hat sich geändert. Bitte importiere die Datei erneut.');
+   }
+   id=target;
+  }else{
+   id=duplicate||occupied(incoming.key)?newId():incoming.key;
+   while(occupied(id)){id=newId();}
+  }
+  setState(()=>busy=true);
+  try{
+   if(sync!=null){
+    await sync!.enqueue('recipes',id,recipe);
+    await refresh();
+   }else{
+    final next=Map<String,dynamic>.of(local)..[id]=recipe;
+    await storage.write(key:'recipes.local',value:jsonEncode(next));
+    local=next;
+   }
+   notice(choice=='replace'?'Rezept ersetzt: $title':'Rezept importiert: $title');
+  }finally{if(mounted)setState(()=>busy=false);}
  }
  Future<void> edit([String? id,Data? data]) async {final result=await Navigator.push<Data>(context,MaterialPageRoute(builder:(_)=>Editor(data:data,knownTags:visible.values.expand((r)=>List<String>.from(r['hashtags']??[])).toSet().toList())));if(result!=null&&mounted)await save(id??newId(),result);}
  Future<void> remove(String id) async {final yes=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('Rezept löschen?'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('Abbrechen')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('Löschen'))]));if(yes==true)await save(id,{},deleted:true);}
  Future<void> resolve(Data r,bool keep) async {try{await sync!.resolve(r['changeId'],keepLocal:keep);await refresh();}catch(e){if(mounted)setState(()=>error='$e');}}
- @override void dispose(){sync?.removeListener(changed);sync?.dispose();super.dispose();}
- @override Widget build(BuildContext context){final entries=visible.entries.where((e)=>(!onlyFavorites||favorites.contains(e.key))&&(tagFilter==null||(e.value['hashtags'] as List).contains(tagFilter))&&jsonEncode(e.value).toLowerCase().contains(search.toLowerCase().replaceAll('#',''))).toList()..sort((a,b)=>('${a.value['name']}').compareTo('${b.value['name']}'));return Scaffold(appBar:AppBar(title:const Text('Küchenzauber'),actions:[PopupMenuButton<String>(enabled:!busy,onSelected:(v){if(v=='import'){importRecipes();}else{exportRecipes();}},itemBuilder:(_)=>const [PopupMenuItem(value:'import',child:Text('Rezepte importieren')),PopupMenuItem(value:'export',child:Text('Rezepte exportieren'))]),IconButton(onPressed:busy?null:settings,icon:const Icon(Icons.settings),tooltip:'Family Link')]),floatingActionButton:FloatingActionButton.extended(onPressed:busy?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('Neues Rezept')),body:busy?const Center(child:CircularProgressIndicator()):Column(children:[ListTile(leading:Icon(scope==null?Icons.phone_android:Icons.wifi),title:Text(scope==null?'Lokale Sammlung':sync?.syncing==true?'Synchronisiere …':sync?.lastError!=null?'Synchronisierung fehlgeschlagen':'Family Link gekoppelt'),subtitle:Text(scope==null?'Ohne Family Link nutzbar':'${pending.length} offen · ${conflicts.length} Konflikte'),trailing:scope==null?null:IconButton(onPressed:()=>sync?.syncNow(),icon:const Icon(Icons.sync))),if(sync?.lastError!=null)ListTile(title:const Text('Synchronisierungsdetails'),subtitle:Text('${sync!.lastError}')),if(error!=null)Text(error!),if(scope!=null&&local.isNotEmpty)const Text('Einige lokale Rezepte konnten noch nicht übernommen werden.'),for(final r in conflicts)ListTile(title:Text('Konflikt: ${r['payload']['name']??r['recordId']}'),subtitle:Wrap(children:[TextButton(onPressed:()=>resolve(map(r),true),child:const Text('Meine Version')),TextButton(onPressed:()=>resolve(map(r),false),child:const Text('Serverversion'))])),Padding(padding:const EdgeInsets.all(12),child:TextField(onChanged:(v)=>setState(()=>search=v),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Rezept, Zutat oder #Hashtag',border:OutlineInputBorder()))),SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[FilterChip(label:const Text('Favoriten'),selected:onlyFavorites,onSelected:(v)=>setState(()=>onlyFavorites=v)),for(final t in visible.values.expand((r)=>List<String>.from(r['hashtags']??[])).toSet()) Padding(padding:const EdgeInsets.only(left:6),child:FilterChip(label:Text('#$t'),selected:tagFilter==t,onSelected:(v)=>setState(()=>tagFilter=v?t:null)))])),Expanded(child:entries.isEmpty?const Center(child:Text('Noch keine passenden Rezepte')):ListView.builder(itemCount:entries.length,itemBuilder:(c,i){final e=entries[i];final d=map(e.value);return Card(child:ListTile(title:Text(d['name']??''),subtitle:Text('${d['portions']} Portionen · ${d['durationMinutes']} Min.\n${(d['hashtags'] as List).map((t)=>'#$t').join(' ')}'),onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>Detail(data:d,recipeId:e.key))),leading:IconButton(icon:Icon(favorites.contains(e.key)?Icons.favorite:Icons.favorite_border),onPressed:()=>toggleFavorite(e.key)),trailing:locked(e.key)?const Icon(Icons.sync_problem):PopupMenuButton<String>(onSelected:(v)=>v=='edit'?edit(e.key,d):remove(e.key),itemBuilder:(_)=>const [PopupMenuItem(value:'edit',child:Text('Bearbeiten')),PopupMenuItem(value:'delete',child:Text('Löschen'))])));}))]));}
+ @override void dispose(){recipeRouteObserver.unsubscribe(this);if(androidFiles)recipeChannel.setMethodCallHandler(null);sync?.removeListener(changed);sync?.dispose();super.dispose();}
+ @override Widget build(BuildContext context){final entries=visible.entries.where((e)=>(!onlyFavorites||favorites.contains(e.key))&&(tagFilter==null||(e.value['hashtags'] as List).contains(tagFilter))&&jsonEncode(e.value).toLowerCase().contains(search.toLowerCase().replaceAll('#',''))).toList()..sort((a,b)=>('${a.value['name']}').compareTo('${b.value['name']}'));return Scaffold(appBar:AppBar(title:const Text('Küchenzauber'),actions:[PopupMenuButton<String>(enabled:!busy,onSelected:(v){if(v=='import'){importRecipes();}else{exportRecipes();}},itemBuilder:(_)=>const [PopupMenuItem(value:'import',child:Text('Rezepte importieren')),PopupMenuItem(value:'export',child:Text('Rezepte exportieren'))]),IconButton(onPressed:busy?null:settings,icon:const Icon(Icons.settings),tooltip:'Family Link')]),floatingActionButton:FloatingActionButton.extended(onPressed:busy?null:()=>edit(),icon:const Icon(Icons.add),label:const Text('Neues Rezept')),body:busy?const Center(child:CircularProgressIndicator()):Column(children:[ListTile(leading:Icon(scope==null?Icons.phone_android:Icons.wifi),title:Text(scope==null?'Lokale Sammlung':sync?.syncing==true?'Synchronisiere …':sync?.lastError!=null?'Synchronisierung fehlgeschlagen':'Family Link gekoppelt'),subtitle:Text(scope==null?'Ohne Family Link nutzbar':'${pending.length} offen · ${conflicts.length} Konflikte'),trailing:scope==null?null:IconButton(onPressed:()=>sync?.syncNow(),icon:const Icon(Icons.sync))),if(sync?.lastError!=null)ListTile(title:const Text('Synchronisierungsdetails'),subtitle:Text('${sync!.lastError}')),if(error!=null)Text(error!),if(scope!=null&&local.isNotEmpty)const Text('Einige lokale Rezepte konnten noch nicht übernommen werden.'),for(final r in conflicts)ListTile(title:Text('Konflikt: ${r['payload']['name']??r['recordId']}'),subtitle:Wrap(children:[TextButton(onPressed:()=>resolve(map(r),true),child:const Text('Meine Version')),TextButton(onPressed:()=>resolve(map(r),false),child:const Text('Serverversion'))])),Padding(padding:const EdgeInsets.all(12),child:TextField(onChanged:(v)=>setState(()=>search=v),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Rezept, Zutat oder #Hashtag',border:OutlineInputBorder()))),SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[FilterChip(label:const Text('Favoriten'),selected:onlyFavorites,onSelected:(v)=>setState(()=>onlyFavorites=v)),for(final t in visible.values.expand((r)=>List<String>.from(r['hashtags']??[])).toSet()) Padding(padding:const EdgeInsets.only(left:6),child:FilterChip(label:Text('#$t'),selected:tagFilter==t,onSelected:(v)=>setState(()=>tagFilter=v?t:null)))])),Expanded(child:entries.isEmpty?const Center(child:Text('Noch keine passenden Rezepte')):ListView.builder(itemCount:entries.length,itemBuilder:(c,i){final e=entries[i];final d=map(e.value);return Card(child:ListTile(title:Text(d['name']??''),subtitle:Text('${d['portions']} Portionen · ${d['durationMinutes']} Min.\n${(d['hashtags'] as List).map((t)=>'#$t').join(' ')}'),onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>Detail(data:d,recipeId:e.key))),leading:IconButton(icon:Icon(favorites.contains(e.key)?Icons.favorite:Icons.favorite_border),onPressed:()=>toggleFavorite(e.key)),trailing:locked(e.key)?const Icon(Icons.sync_problem):PopupMenuButton<String>(onSelected:(v) async {if(v=='edit'){await edit(e.key,d);}else if(v=='share'){try{await shareSingleRecipe(e.key,d);}catch(e){notice('Teilen fehlgeschlagen: $e');}}else{await remove(e.key);}},itemBuilder:(_)=>const [PopupMenuItem(value:'edit',child:Text('Bearbeiten')),PopupMenuItem(value:'share',child:Text('Rezept teilen')),PopupMenuItem(value:'delete',child:Text('Löschen'))])));}))]));}
 }
 class Editor extends StatefulWidget {const Editor({super.key,this.data,required this.knownTags});final Data? data;final List<String> knownTags;@override State<Editor> createState()=>_EditorState();}
-class _EditorState extends State<Editor>{final speech=speechEngine; TextEditingController? listening; late final TextEditingController name,portions,duration,tags; final ingredients=<List<TextEditingController>>[];final steps=<TextEditingController>[];final timers=<TextEditingController,TextEditingController>{};final tracks=<TextEditingController,TextEditingController>{}; final trackNames=<String>[]; final ids=<TextEditingController,String>{}; final prerequisites=<String,Set<String>>{}; final estimates=<TextEditingController,TextEditingController>{}; final passive=<TextEditingController,bool>{}; final retired=<TextEditingController>[]; bool parallel=false; int editorTab=0; final expandedTiming=<TextEditingController>{}; final collapsedTracks=<String>{};
+class _EditorState extends State<Editor>{final speech=speechEngine; TextEditingController? listening; late final TextEditingController name,portions,duration,tags,sourceUrl; final ingredients=<List<TextEditingController>>[];final steps=<TextEditingController>[];final timers=<TextEditingController,TextEditingController>{};final tracks=<TextEditingController,TextEditingController>{}; final trackNames=<String>[]; final ids=<TextEditingController,String>{}; final prerequisites=<String,Set<String>>{}; final estimates=<TextEditingController,TextEditingController>{}; final passive=<TextEditingController,bool>{}; final retired=<TextEditingController>[]; bool parallel=false; int editorTab=0; final expandedTiming=<TextEditingController>{}; final collapsedTracks=<String>{};
  TextEditingController ctrl(dynamic v)=>TextEditingController(text:v?.toString()??'');
  void initStep(TextEditingController c, Map r){ids[c]=r['id'] is String?r['id'] as String:newId();estimates[c]=ctrl(r['estimatedMinutes']);passive[c]=r['passive']==true;}
  List<Map<String,dynamic>> stepData()=>[for(final n in trackNames) for(final s in group(n)) if(s.text.trim().isNotEmpty) <String,dynamic>{'id':ids[s],'text':s.text.trim(),'timerSeconds':timerSeconds(timers[s]?.text??''),if(parallel) 'track':n,'estimatedMinutes':int.tryParse(estimates[s]!.text),'passive':passive[s]??false}];
  List<TextEditingController> group(String n)=>steps.where((s)=>tracks[s]!.text==n).toList();
  String registerTrack(String raw){final n=raw.trim().isEmpty?'Vorbereitung':raw.trim();for(final existing in trackNames){if(existing.toLowerCase()==n.toLowerCase())return existing;}trackNames.add(n);prerequisites[n]={};return n;}
- @override void initState(){super.initState();final d=widget.data??{};parallel=d['trackNames'] is List||(d['steps'] as List? ?? []).any((r)=>r['track']!=null);name=ctrl(d['name']);portions=ctrl(d['portions']??4);duration=ctrl(d['durationMinutes']??0);tags=ctrl((d['hashtags'] as List? ?? []).join(', '));for(final r in d['ingredients'] as List? ?? []){ingredients.add([ctrl(r['amount']),ctrl(r['unit']),ctrl(r['name'])]);}for(final r in d['steps'] as List? ?? []){final c=ctrl(r['text']);steps.add(c);initStep(c,r as Map);tracks[c]=ctrl(registerTrack('${r['track']??''}'));timers[c]=ctrl(r['timerSeconds']==null?'':(r['timerSeconds']/60).toString());}for(final n in (d['trackNames'] as List? ?? []).whereType<String>()){registerTrack(n);}if(trackNames.isEmpty)registerTrack('Vorbereitung');final stored=d['trackDependencies'];if(stored is Map){for(final n in trackNames){prerequisites[n]!.addAll((stored[n] as List? ?? []).whereType<String>());}}else if(parallel){final prep=trackNames.where((n)=>n.toLowerCase()=='vorbereitung'&&group(n).isNotEmpty).firstOrNull;final end=trackNames.where((n)=>n.toLowerCase()=='abschluss').firstOrNull;for(final n in trackNames){if(n==end){prerequisites[n]!.addAll(trackNames.where((x)=>x!=n&&group(x).isNotEmpty));}else if(prep!=null&&n!=prep){prerequisites[n]!.add(prep);}}final old=(d['steps'] as List? ?? []);final byId={for(final r in old) if(r['id']!=null) r['id']:registerTrack('${r['track']??''}')};for(final r in old){final n=registerTrack('${r['track']??''}');for(final id in (r['dependsOn'] as List? ?? [])){final dep=byId[id];if(dep!=null&&dep!=n)prerequisites[n]!.add(dep);}}}}
+ @override void initState(){super.initState();final d=widget.data??{};parallel=d['trackNames'] is List||(d['steps'] as List? ?? []).any((r)=>r['track']!=null);name=ctrl(d['name']);sourceUrl=ctrl(d['sourceUrl']);portions=ctrl(d['portions']??4);duration=ctrl(d['durationMinutes']??0);tags=ctrl((d['hashtags'] as List? ?? []).join(', '));for(final r in d['ingredients'] as List? ?? []){ingredients.add([ctrl(r['amount']),ctrl(r['unit']),ctrl(r['name'])]);}for(final r in d['steps'] as List? ?? []){final c=ctrl(r['text']);steps.add(c);initStep(c,r as Map);tracks[c]=ctrl(registerTrack('${r['track']??''}'));timers[c]=ctrl(r['timerSeconds']==null?'':(r['timerSeconds']/60).toString());}for(final n in (d['trackNames'] as List? ?? []).whereType<String>()){registerTrack(n);}if(trackNames.isEmpty)registerTrack('Vorbereitung');final stored=d['trackDependencies'];if(stored is Map){for(final n in trackNames){prerequisites[n]!.addAll((stored[n] as List? ?? []).whereType<String>());}}else if(parallel){final prep=trackNames.where((n)=>n.toLowerCase()=='vorbereitung'&&group(n).isNotEmpty).firstOrNull;final end=trackNames.where((n)=>n.toLowerCase()=='abschluss').firstOrNull;for(final n in trackNames){if(n==end){prerequisites[n]!.addAll(trackNames.where((x)=>x!=n&&group(x).isNotEmpty));}else if(prep!=null&&n!=prep){prerequisites[n]!.add(prep);}}final old=(d['steps'] as List? ?? []);final byId={for(final r in old) if(r['id']!=null) r['id']:registerTrack('${r['track']??''}')};for(final r in old){final n=registerTrack('${r['track']??''}');for(final id in (r['dependsOn'] as List? ?? [])){final dep=byId[id];if(dep!=null&&dep!=n)prerequisites[n]!.add(dep);}}}}
  Future<void> editTrack([String? old]) async {
  String draft=old??'';String? error;final selected=<String>{...?prerequisites[old]};
  final result=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(title:Text(old==null?'Strang hinzufügen':'Strang bearbeiten'),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[TextFormField(initialValue:draft,onChanged:(v)=>draft=v,decoration:InputDecoration(labelText:'Name',errorText:error)),const Text('Voraussetzungen'),for(final n in trackNames.where((n)=>n!=old))CheckboxListTile(title:Text(n),value:selected.contains(n),onChanged:(v)=>refresh((){if(v==true){selected.add(n);}else{selected.remove(n);}}))])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Abbrechen')),FilledButton(onPressed:(){final n=draft.trim();if(n.isEmpty||trackNames.any((t)=>t!=old&&t.toLowerCase()==n.toLowerCase())){refresh(()=>error='Bitte einen eindeutigen Namen eingeben.');return;}final proposed=<String,Set<String>>{for(final t in trackNames.where((t)=>t!=old))t:{for(final dep in prerequisites[t]!) dep==old?n:dep},n:selected};final issue=trackGraphError(proposed);if(issue!=null){refresh(()=>error=issue);return;}Navigator.pop(ctx,n);},child:const Text('Speichern'))])));
@@ -91,7 +231,7 @@ class _EditorState extends State<Editor>{final speech=speechEngine; TextEditingC
  field(c,'Anleitung',lines:3),ListTile(title:const Text('Timer und Zeitplanung'),trailing:Icon(expandedTiming.contains(c)?Icons.expand_less:Icons.expand_more),onTap:()=>setState((){if(!expandedTiming.remove(c))expandedTiming.add(c);})),if(expandedTiming.contains(c)) ...[field(timers[c]!,'Timer in Minuten (optional)',numeric:true),field(estimates[c]!,'Geschätzte Dauer in Minuten (optional)',numeric:true),SwitchListTile(title:const Text('Passive Wartezeit'),value:passive[c]??false,onChanged:(v)=>setState(()=>passive[c]=v))]]);
  Widget stepList(String n){final rows=group(n);return Column(children:[ReorderableListView.builder(key:PageStorageKey<String>('steps-scroll-$n'),primary:false,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),buildDefaultDragHandles:false,itemCount:rows.length,onReorder:(a,b)=>setState((){if(b>a)b--;final c=rows.removeAt(a);rows.insert(b,c);final indices=[for(var i=0;i<steps.length;i++)if(tracks[steps[i]]!.text==n)i];for(var i=0;i<indices.length;i++){steps[indices[i]]=rows[i];}}),itemBuilder:(ctx,i)=>Row(key:ValueKey(ids[rows[i]]),children:[ReorderableDragStartListener(index:i,child:const Icon(Icons.drag_handle)),Expanded(child:stepEditor(rows[i],i))])),TextButton.icon(onPressed:()=>addStep(n),icon:const Icon(Icons.add),label:const Text('Arbeitsschritt hinzufügen'))]);}
  Widget trackEditor()=>ReorderableListView.builder(key:const PageStorageKey<String>('tracks-scroll'),primary:false,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),buildDefaultDragHandles:false,itemCount:trackNames.length,onReorder:(a,b)=>setState((){if(b>a)b--;trackNames.insert(b,trackNames.removeAt(a));}),itemBuilder:(ctx,i){final n=trackNames[i];return Card(key:ValueKey(n),margin:const EdgeInsets.only(bottom:16),clipBehavior:Clip.antiAlias,color:const Color(0xffedf2e9),child:Column(children:[ListTile(onTap:()=>setState((){if(!collapsedTracks.remove(n))collapsedTracks.add(n);}),trailing:Icon(collapsedTracks.contains(n)?Icons.expand_more:Icons.expand_less),title:Row(children:[ReorderableDragStartListener(index:i,child:const Icon(Icons.drag_handle)),Expanded(child:Text(n)),IconButton(onPressed:()=>editTrack(n),icon:const Icon(Icons.edit)),IconButton(onPressed:trackNames.length<2?null:()=>removeTrack(n),icon:const Icon(Icons.delete_outline))]),subtitle:Text(prerequisites[n]!.isEmpty?'Keine Voraussetzungen':'Wartet auf: ${prerequisites[n]!.join(', ')}')),if(!collapsedTracks.contains(n))Padding(padding:const EdgeInsets.all(8),child:stepList(n))]));});
- @override void dispose(){speech.cancel();for(final c in [name,portions,duration,tags,...ingredients.expand((r)=>r),...steps,...timers.values,...tracks.values,...estimates.values,...retired]){c.dispose();}super.dispose();}
+ @override void dispose(){speech.cancel();for(final c in [name,portions,duration,tags,sourceUrl,...ingredients.expand((r)=>r),...steps,...timers.values,...tracks.values,...estimates.values,...retired]){c.dispose();}super.dispose();}
  Future<void> dictate(TextEditingController c, {List<TextEditingController>? ingredient}) async {
   if(listening!=null){await speech.stop();if(mounted)setState(()=>listening=null);return;}
   try {final ok=await initializeVoice(status:(status){if(mounted&&(status=='done'||status=='notListening'))setState(()=>listening=null);},error:(message,permanent){if(mounted){setState(()=>listening=null);ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));}});
@@ -101,9 +241,9 @@ class _EditorState extends State<Editor>{final speech=speechEngine; TextEditingC
   }catch(e){if(mounted){setState(()=>listening=null);ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));}}
  }
  Widget field(TextEditingController c,String label,{bool numeric=false,int lines=1,bool microphone=true})=>TextField(controller:c,keyboardType:numeric?const TextInputType.numberWithOptions(decimal:true):TextInputType.multiline,maxLines:lines,decoration:InputDecoration(labelText:label,suffixIcon:numeric||!microphone?null:IconButton(tooltip:'Diktieren',onPressed:()=>dictate(c),icon:Icon(listening==c?Icons.stop:Icons.mic))));
- void submit(){speech.stop();listening=null;final p=int.tryParse(portions.text);final t=int.tryParse(duration.text);if(name.text.trim().isEmpty||p==null||p<1||t==null||t<0){setState(()=>editorTab=0);ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Bitte Name, gültige Portionen und Dauer eingeben.')));return;}final rows=stepData();final issue=trackGraphError(prerequisites);if(issue!=null||steps.any((s)=>estimates[s]!.text.trim().isNotEmpty&&(int.tryParse(estimates[s]!.text)==null||int.parse(estimates[s]!.text)<0))){setState(()=>editorTab=2);ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(issue??'Bitte eine gültige Dauer eingeben.')));return;}Navigator.pop(context,{'name':name.text.trim(),'portions':p,'durationMinutes':t,'hashtags':tags.text.split(RegExp(r'[,#\n]+')).map((s)=>s.trim()).where((s)=>s.isNotEmpty).toSet().toList(),'ingredients':ingredients.where((r)=>r[2].text.trim().isNotEmpty).map((r)=>{'amount':r[0].text.trim(),'unit':r[1].text.trim(),'name':r[2].text.trim()}).toList(),if(parallel) 'trackNames':trackNames.toList(),if(parallel) 'trackDependencies':{for(final n in trackNames)n:prerequisites[n]!.toList()},'steps':rows});}
+ void submit(){speech.stop();listening=null;final p=int.tryParse(portions.text);final t=int.tryParse(duration.text);if(name.text.trim().isEmpty||p==null||p<1||t==null||t<0){setState(()=>editorTab=0);ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Bitte Name, gültige Portionen und Dauer eingeben.')));return;}if(sourceUrl.text.trim().isNotEmpty&&!validSourceUrl(sourceUrl.text.trim())){setState(()=>editorTab=0);ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Bitte eine gültige Quellen-URL eingeben.')));return;}final rows=stepData();final issue=trackGraphError(prerequisites);if(issue!=null||steps.any((s)=>estimates[s]!.text.trim().isNotEmpty&&(int.tryParse(estimates[s]!.text)==null||int.parse(estimates[s]!.text)<0))){setState(()=>editorTab=2);ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(issue??'Bitte eine gültige Dauer eingeben.')));return;}Navigator.pop(context,{'name':name.text.trim(),'portions':p,'durationMinutes':t,if(sourceUrl.text.trim().isNotEmpty)'sourceUrl':sourceUrl.text.trim(),'hashtags':tags.text.split(RegExp(r'[,#\n]+')).map((s)=>s.trim()).where((s)=>s.isNotEmpty).toSet().toList(),'ingredients':ingredients.where((r)=>r[2].text.trim().isNotEmpty).map((r)=>{'amount':r[0].text.trim(),'unit':r[1].text.trim(),'name':r[2].text.trim()}).toList(),if(parallel) 'trackNames':trackNames.toList(),if(parallel) 'trackDependencies':{for(final n in trackNames)n:prerequisites[n]!.toList()},'steps':rows});}
  Widget editorCard({Key? key,required List<Widget> children})=>Container(key:key,margin:const EdgeInsets.only(bottom:14),padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:Theme.of(context).colorScheme.surface,border:Border.all(color:Theme.of(context).colorScheme.outlineVariant),borderRadius:BorderRadius.circular(14)),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:children));
- Widget generalTab()=>ListView(key:const PageStorageKey('general'),padding:const EdgeInsets.all(16),children:[editorCard(children:[field(name,'Rezeptname'),const SizedBox(height:12),Row(children:[Expanded(child:field(portions,'Portionen',numeric:true)),const SizedBox(width:12),Expanded(child:field(duration,'Dauer in Minuten',numeric:true))])]),editorCard(children:[field(tags,'Hashtags (Komma getrennt)'),const SizedBox(height:8),Wrap(spacing:6,children:widget.knownTags.map((t)=>ActionChip(label:Text('#$t'),onPressed:(){final values=tags.text.split(',').map((s)=>s.trim()).where((s)=>s.isNotEmpty).toSet()..add(t);tags.text=values.join(', ');})).toList())])]);
+ Widget generalTab()=>ListView(key:const PageStorageKey('general'),padding:const EdgeInsets.all(16),children:[editorCard(children:[field(name,'Rezeptname'),const SizedBox(height:12),Row(children:[Expanded(child:field(portions,'Portionen',numeric:true)),const SizedBox(width:12),Expanded(child:field(duration,'Dauer in Minuten',numeric:true))])]),editorCard(children:[field(sourceUrl,'Quellen-URL (optional)',microphone:false),const SizedBox(height:12),field(tags,'Hashtags (Komma getrennt)'),const SizedBox(height:8),Wrap(spacing:6,children:widget.knownTags.map((t)=>ActionChip(label:Text('#$t'),onPressed:(){final values=tags.text.split(',').map((s)=>s.trim()).where((s)=>s.isNotEmpty).toSet()..add(t);tags.text=values.join(', ');})).toList())])]);
  Widget ingredientCard(List<TextEditingController> ingredient,int i)=>editorCard(key:ObjectKey(ingredient),children:[Row(children:[ReorderableDragStartListener(index:i,child:const Padding(padding:EdgeInsets.only(right:8),child:Icon(Icons.drag_handle))),Expanded(child:Text('Zutat ${i+1}',style:Theme.of(context).textTheme.titleMedium)),IconButton(tooltip:'Ganze Zutat diktieren',onPressed:()=>dictate(ingredient[2],ingredient:ingredient),icon:Icon(listening==ingredient[2]?Icons.stop:Icons.mic)),IconButton(tooltip:'Zutat löschen',onPressed:listening==ingredient[2]?null:()=>setState((){ingredients.remove(ingredient);retired.addAll(ingredient);}),icon:const Icon(Icons.delete_outline))]),Row(children:[Expanded(child:field(ingredient[0],'Menge',microphone:false)),const SizedBox(width:12),Expanded(flex:2,child:field(ingredient[1],'Einheit',microphone:false))]),const SizedBox(height:10),field(ingredient[2],'Zutat',microphone:false)]);
  Widget ingredientsTab()=>ListView(key:const PageStorageKey('ingredients'),padding:const EdgeInsets.all(16),children:[Text('${ingredients.length} Zutaten',style:Theme.of(context).textTheme.titleLarge),const SizedBox(height:12),ReorderableListView.builder(key:const PageStorageKey<String>('ingredients-scroll'),primary:false,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),buildDefaultDragHandles:false,itemCount:ingredients.length,onReorder:(a,b)=>setState((){if(b>a)b--;ingredients.insert(b,ingredients.removeAt(a));}),itemBuilder:(ctx,i)=>ingredientCard(ingredients[i],i)),OutlinedButton.icon(onPressed:()=>setState(()=>ingredients.add([ctrl(''),ctrl(''),ctrl('')])),icon:const Icon(Icons.add),label:const Text('Zutat hinzufügen'))]);
  Widget preparationTab()=>ListView(key:const PageStorageKey('preparation'),padding:const EdgeInsets.all(16),children:[if(parallel)trackEditor() else stepList(trackNames.first),OutlinedButton.icon(onPressed:()=>editTrack(),icon:const Icon(Icons.add),label:const Text('Zubereitungsstrang hinzufügen'))]);
@@ -131,5 +271,8 @@ class _DetailState extends State<Detail> {
   Widget ingredientsView(){final rows=data['ingredients'] as List? ?? [];return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[if(rows.isEmpty)const Padding(padding:EdgeInsets.all(20),child:Text('Keine Zutaten eingetragen',textAlign:TextAlign.center)),for(final r in rows)Card(child:ListTile(title:Text('${r['name']}'),trailing:Text('${amount(r['amount'])} ${r['unit']}')))]);}
   Widget stepsView()=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[if(graph.edges.length>1)...[Text('${graph.edges.length} Zubereitungsstränge · ${steps.length} Arbeitsschritte'),const SizedBox(height:12),for(final n in graph.edges.keys)trackCard(n)]else if(steps.isEmpty)const Text('Keine Arbeitsschritte eingetragen')else for(final (i,s) in steps.indexed)Card(child:stepRow(s,i))]);
   Widget graphView(){if(graph.error!=null)return Text(graph.error!);final levels=<String,int>{};int level(String n)=>levels[n]??=graph.edges[n]!.fold<int>(0,(v,d)=>max(v,level(d)+1));for(final n in graph.edges.keys){level(n);}final depth=levels.values.fold<int>(0,max);return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[const Text('Zubereitungsablauf'),const SizedBox(height:12),for(var i=0;i<=depth;i++)...[if(i>0)const Icon(Icons.arrow_downward),Wrap(alignment:WrapAlignment.center,spacing:8,runSpacing:8,children:[for(final n in graph.edges.keys.where((n)=>levels[n]==i)) SizedBox(width:150,child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(children:[Text(titleFor(n),textAlign:TextAlign.center,style:const TextStyle(fontWeight:FontWeight.bold)),Text('${group(n).length} Schritte'),if(graph.edges[n]!.isNotEmpty)Text('Nach: ${graph.edges[n]!.map(titleFor).join(', ')}',textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodySmall)]))))])],const SizedBox(height:12),const Text('Stränge auf derselben Ebene können unabhängig voneinander bearbeitet werden. Die angegebenen Voraussetzungen bestimmen die tatsächliche Freigabe.')]);}
-  @override Widget build(BuildContext context){final labels=['Zutaten','Zubereitung',if(graph.edges.length>1)'Ablauf'];final duration=data['durationMinutes'];final tags=(data['hashtags'] as List? ?? []).map((t)=>'#$t').join(' ');return Scaffold(appBar:AppBar(title:Text('${data['name']}')),body:SafeArea(child:Column(children:[Padding(padding:const EdgeInsets.fromLTRB(16,8,16,8),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Row(mainAxisAlignment:MainAxisAlignment.center,children:[IconButton(onPressed:portions>1?()=>setState(()=>portions--):null,icon:const Icon(Icons.remove)),Text('$portions Portionen'),IconButton(onPressed:()=>setState(()=>portions++),icon:const Icon(Icons.add))]),FilledButton.icon(onPressed:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>CookPage(recipeId:widget.recipeId,data:data,portions:portions))),icon:const Icon(Icons.play_arrow),label:const Text('Kochen starten')),if(duration is num&&duration>0)Text('$duration Minuten'),if(tags.isNotEmpty)Text(tags),const SizedBox(height:8),Row(children:[for(final (i,label) in labels.indexed)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:2),child:tab==i?FilledButton(onPressed:(){},style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:4)),child:Text(label)):OutlinedButton(onPressed:()=>setState(()=>tab=i),style:OutlinedButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:4)),child:Text(label))))])])),Expanded(child:ListView(key:ValueKey(tab),padding:const EdgeInsets.fromLTRB(16,8,16,20),children:[if(tab==0)ingredientsView()else if(tab==1)stepsView()else graphView()]))])));}
+  @override Widget build(BuildContext context){final labels=['Zutaten','Zubereitung',if(graph.edges.length>1)'Ablauf'];final duration=data['durationMinutes'];final tags=(data['hashtags'] as List? ?? []).map((t)=>'#$t').join(' ');return Scaffold(appBar:AppBar(title:Text('${data['name']}'),actions:[IconButton(tooltip:'Rezept teilen',icon:const Icon(Icons.share),onPressed:() async {
+      try{await shareSingleRecipe(widget.recipeId,data);}
+      catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Teilen fehlgeschlagen: $e')));}
+    })]),body:SafeArea(child:Column(children:[Padding(padding:const EdgeInsets.fromLTRB(16,8,16,8),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Row(mainAxisAlignment:MainAxisAlignment.center,children:[IconButton(onPressed:portions>1?()=>setState(()=>portions--):null,icon:const Icon(Icons.remove)),Text('$portions Portionen'),IconButton(onPressed:()=>setState(()=>portions++),icon:const Icon(Icons.add))]),FilledButton.icon(onPressed:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>CookPage(recipeId:widget.recipeId,data:data,portions:portions))),icon:const Icon(Icons.play_arrow),label:const Text('Kochen starten')),if(duration is num&&duration>0)Text('$duration Minuten'),if(tags.isNotEmpty)Text(tags),const SizedBox(height:8),Row(children:[for(final (i,label) in labels.indexed)Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:2),child:tab==i?FilledButton(onPressed:(){},style:FilledButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:4)),child:Text(label)):OutlinedButton(onPressed:()=>setState(()=>tab=i),style:OutlinedButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:4)),child:Text(label))))])])),Expanded(child:ListView(key:ValueKey(tab),padding:const EdgeInsets.fromLTRB(16,8,16,20),children:[if(tab==0)ingredientsView()else if(tab==1)stepsView()else graphView(),if(data['sourceUrl'] is String&&tab==0)Padding(padding:const EdgeInsets.only(top:12),child:SelectableText('Quelle: ${data['sourceUrl']}'))]))])));}
 }

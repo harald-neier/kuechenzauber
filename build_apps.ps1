@@ -3,10 +3,17 @@ Set-Location $PSScriptRoot
 if (!(Test-Path 'android/gradlew.bat')) {
     $source = Get-Content lib/main.dart -Raw -Encoding UTF8
     $pubspec = Get-Content pubspec.yaml -Raw -Encoding UTF8
+    $manifestSource = Get-Content android/app/src/main/AndroidManifest.xml -Raw -Encoding UTF8
+    $activityPath = 'android/app/src/main/kotlin/at/kuechenzauber/kuechenzauber/MainActivity.kt'
+    $activitySource = Get-Content $activityPath -Raw -Encoding UTF8
+    $gradleSource = Get-Content android/app/build.gradle.kts -Raw -Encoding UTF8
     flutter create --platforms=android --org at.kuechenzauber --project-name kuechenzauber --no-pub .
     if ($LASTEXITCODE -ne 0) { throw 'Flutter create failed' }
     Set-Content -Encoding utf8 lib/main.dart $source
     Set-Content -Encoding utf8 pubspec.yaml $pubspec
+    Set-Content -Encoding utf8 android/app/src/main/AndroidManifest.xml $manifestSource
+    Set-Content -Encoding utf8 $activityPath $activitySource
+    Set-Content -Encoding utf8 android/app/build.gradle.kts $gradleSource
     if (Test-Path test/widget_test.dart) { Remove-Item test/widget_test.dart }
 }
 $manifest = 'android/app/src/main/AndroidManifest.xml'
@@ -22,4 +29,4 @@ flutter analyze --no-fatal-infos lib
 if ($LASTEXITCODE -ne 0) { throw 'Analyze failed' }
 flutter build apk --debug --target-platform android-arm64
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-Copy-Item 'build/app/outputs/flutter-apk/app-debug.apk' 'kuechenzauber-0.9.0.apk' -Force
+Copy-Item 'build/app/outputs/flutter-apk/app-debug.apk' 'kuechenzauber-0.9.1.apk' -Force
